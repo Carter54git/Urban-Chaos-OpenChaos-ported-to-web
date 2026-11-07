@@ -1,0 +1,16 @@
+# Build output
+build-web/
+web/dist/
+
+# Assembled sites contain copyrighted game data — never commit them
+site/
+release/
+data/
+
+# Launcher art (copyrighted) — put your own web/capsule.jpg locally
+web/capsule.jpg
+
+# Game files
+*.bik
+*.iso
+*.cab

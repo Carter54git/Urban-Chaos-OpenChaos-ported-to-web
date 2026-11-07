@@ -6,6 +6,8 @@
 The [OpenChaos](https://github.com/UltimaBeaR/OpenChaos) engine compiled to WebAssembly: WebGL2, WebAudio, cutscenes, browser saves,
 keyboard & mouse, gamepads and on-screen touch controls. English and Russian versions behind one launcher.
 
+### ▶ [PLAY IN BROWSER](https://rgc.zone/ports/urbanchaosweb/)
+
 [Project page](docs/index.html) · [Build from scratch](#building-from-scratch) · [Where to put the game files](#where-to-put-the-game-files) · [Hosting](#deploying-to-a-web-host)
 
 </div>

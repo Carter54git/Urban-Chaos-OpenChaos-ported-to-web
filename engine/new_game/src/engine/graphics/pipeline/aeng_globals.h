@@ -1,0 +1,360 @@
+#ifndef ENGINE_GRAPHICS_PIPELINE_AENG_GLOBALS_H
+#define ENGINE_GRAPHICS_PIPELINE_AENG_GLOBALS_H
+
+#include "engine/core/types.h"
+#include "engine/graphics/pipeline/aeng.h"
+#include "buildings/prim_types.h" // RMAX_PRIM_POINTS, PrimObject types
+#include "engine/graphics/pipeline/poly.h" // POLY_Point
+#include "engine/graphics/lighting/smap.h" // SMAP_Link
+#include "map/map.h"
+
+// Renamed from anonymous struct to AENG_ConePoint to allow external linkage.
+// uc_orig: AENG_cone (fallen/DDEngine/Source/aeng.cpp)
+struct AENG_ConePoint {
+    float x;
+    float y;
+    float z;
+};
+
+// uc_orig: AENG_cone (fallen/DDEngine/Source/aeng.cpp)
+// Five corners of the view frustum pyramid in world space (cam origin + 4 far corners).
+extern AENG_ConePoint AENG_cone[5];
+
+// uc_orig: aeng_draw_cloud_flag (fallen/DDEngine/Source/aeng.cpp)
+// When non-zero, cloud shadowing is applied to vertices. Can be disabled via debug keys.
+extern UBYTE aeng_draw_cloud_flag;
+
+// uc_orig: light_inside (fallen/DDEngine/Source/aeng.cpp)
+// Tracks which indoor section (INDOORS_INDEX) was used to build the last cached lighting.
+extern UWORD light_inside;
+
+// uc_orig: fade_black (fallen/DDEngine/Source/aeng.cpp)
+// When non-zero, POLY_frame_draw applies a full-screen black fade-out.
+extern UWORD fade_black;
+
+// uc_orig: cloud_data (fallen/DDEngine/Source/aeng.cpp)
+// 32x32 greyscale cloud-shadow texture loaded from data\cloud.raw.
+extern UBYTE cloud_data[32][32];
+
+// uc_orig: cloud_x (fallen/DDEngine/Source/aeng.cpp)
+// Cloud scroll offset on the X axis (accumulates each frame via move_clouds).
+extern SLONG cloud_x;
+
+// uc_orig: cloud_z (fallen/DDEngine/Source/aeng.cpp)
+// Cloud scroll offset on the Z axis.
+extern SLONG cloud_z;
+
+// uc_orig: FirstPersonAlpha (fallen/DDEngine/Source/aeng.cpp)
+// Opacity of the first-person view fade overlay (255 = opaque, 0 = transparent).
+extern SLONG FirstPersonAlpha;
+
+// uc_orig: AENG_total_polys_drawn (fallen/DDEngine/Source/aeng.cpp)
+// Running count of polygons submitted this frame (debug display).
+extern int AENG_total_polys_drawn;
+
+// uc_orig: AENG_detail_stars (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_stars;
+
+// uc_orig: AENG_detail_shadows (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_shadows;
+
+// uc_orig: AENG_detail_moon_reflection (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_moon_reflection;
+
+// uc_orig: AENG_detail_people_reflection (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_people_reflection;
+
+// uc_orig: AENG_detail_puddles (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_puddles;
+
+// uc_orig: AENG_detail_dirt (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_dirt;
+
+// uc_orig: AENG_detail_mist (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_mist;
+
+// uc_orig: AENG_detail_rain (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_rain;
+
+// uc_orig: AENG_detail_skyline (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_skyline;
+
+// uc_orig: AENG_detail_filter (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_filter;
+
+// uc_orig: AENG_detail_perspective (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_perspective;
+
+// uc_orig: AENG_detail_crinkles (fallen/DDEngine/Source/aeng.cpp)
+extern int AENG_detail_crinkles;
+
+// uc_orig: AENG_cur_fc_cam (fallen/DDEngine/Source/aeng.cpp)
+// Index of the currently active FC_cam (0 = player 1, 1 = player 2 in splitscreen).
+extern SLONG AENG_cur_fc_cam;
+
+// uc_orig: AENG_lens (fallen/DDEngine/Source/aeng.cpp)
+// Camera lens factor controlling field of view (higher = narrower FOV).
+extern float AENG_lens;
+
+// uc_orig: CurDrawDistance (fallen/DDEngine/Source/aeng.cpp)
+// Current draw distance in map units (fixed-point, shifted left by 8).
+extern SLONG CurDrawDistance;
+
+// uc_orig: AENG_cam_x (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_cam_x;
+
+// uc_orig: AENG_cam_y (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_cam_y;
+
+// uc_orig: AENG_cam_z (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_cam_z;
+
+// uc_orig: AENG_cam_yaw (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_cam_yaw;
+
+// uc_orig: AENG_cam_pitch (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_cam_pitch;
+
+// uc_orig: AENG_cam_roll (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_cam_roll;
+
+// uc_orig: AENG_cam_matrix (fallen/DDEngine/Source/aeng.cpp)
+// 3x3 rotation matrix built from AENG_cam_yaw/pitch/roll.
+extern float AENG_cam_matrix[9];
+
+// uc_orig: AENG_cam_vec (fallen/DDEngine/Source/aeng.cpp)
+// Camera forward vector in 16.16 fixed-point.
+extern SLONG AENG_cam_vec[3];
+
+// uc_orig: AENG_project_offset_u (fallen/DDEngine/Source/aeng.cpp)
+// UV offset applied to projected shadow polygons (set by AENG_add_projected_*).
+extern float AENG_project_offset_u;
+
+// uc_orig: AENG_project_offset_v (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_project_offset_v;
+
+// uc_orig: AENG_project_mul_u (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_project_mul_u;
+
+// uc_orig: AENG_project_mul_v (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_project_mul_v;
+
+// uc_orig: AENG_project_fadeout_x (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_project_fadeout_x;
+
+// uc_orig: AENG_project_fadeout_z (fallen/DDEngine/Source/aeng.cpp)
+extern float AENG_project_fadeout_z;
+
+// uc_orig: move_clouds (fallen/DDEngine/Source/aeng.cpp)
+// Advances the cloud scroll offsets by a fixed amount each call.
+void move_clouds(void);
+
+// uc_orig: AENG_calc_gamut (fallen/DDEngine/Source/aeng.cpp)
+// Computes the full view frustum gamut for camera-based culling.
+void AENG_calc_gamut(float x, float y, float z,
+    float yaw, float pitch, float roll,
+    float draw_dist, float lens);
+
+// uc_orig: AENG_mark_night_squares_as_deleteme (fallen/DDEngine/Source/aeng.cpp)
+void AENG_mark_night_squares_as_deleteme(void);
+
+// uc_orig: AENG_ensure_appropriate_caching (fallen/DDEngine/Source/aeng.cpp)
+void AENG_ensure_appropriate_caching(SLONG ware);
+
+// uc_orig: AENG_get_rid_of_deleteme_squares (fallen/DDEngine/Source/aeng.cpp)
+void AENG_get_rid_of_deleteme_squares(void);
+
+// ---------------------------------------------------------------------------
+// Globals for chunk 2: shadow projection, dirt/debris, pow (explosion sprites)
+// ---------------------------------------------------------------------------
+
+// uc_orig: aeng_pow (fallen/DDEngine/Source/aeng.cpp)
+// Projected screen-space entry for one explosion sprite, sorted into a depth bucket.
+typedef struct aeng_pow {
+    SLONG frame;
+    float sx;
+    float sy;
+    float sz;
+    float Z;
+
+    struct aeng_pow* next;
+
+} AENG_Pow;
+
+// uc_orig: AENG_MAX_POWS (fallen/DDEngine/Source/aeng.cpp)
+#define AENG_MAX_POWS 256
+
+// uc_orig: AENG_POW_NUM_BUCKETS (fallen/DDEngine/Source/aeng.cpp)
+// Depth-sort bucket count for explosion sprites.
+#define AENG_POW_NUM_BUCKETS 1024
+
+// uc_orig: AENG_pow (fallen/DDEngine/Source/aeng.cpp)
+// Pool of AENG_Pow entries allocated per frame.
+extern AENG_Pow AENG_pow[AENG_MAX_POWS];
+
+// uc_orig: AENG_pow_upto (fallen/DDEngine/Source/aeng.cpp)
+extern SLONG AENG_pow_upto;
+
+// uc_orig: AENG_pow_bucket (fallen/DDEngine/Source/aeng.cpp)
+// Linked-list heads for each depth bucket used to sort POW sprites back-to-front.
+extern AENG_Pow* AENG_pow_bucket[AENG_POW_NUM_BUCKETS];
+
+// uc_orig: AENG_draw_rain (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_rain(void);
+
+// uc_orig: AENG_draw_drips (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_drips(UBYTE puddles_only);
+
+// uc_orig: AENG_draw_bangs (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_bangs(void);
+
+// uc_orig: AENG_draw_fire (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_fire(void);
+
+// uc_orig: AENG_draw_sparks (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_sparks(void);
+
+// uc_orig: AENG_draw_hook (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_hook(void);
+
+// uc_orig: AENG_add_projected_shadow_poly (fallen/DDEngine/Source/aeng.cpp)
+void AENG_add_projected_shadow_poly(SMAP_Link* sl);
+
+// uc_orig: AENG_add_projected_fadeout_shadow_poly (fallen/DDEngine/Source/aeng.cpp)
+void AENG_add_projected_fadeout_shadow_poly(SMAP_Link* sl);
+
+// uc_orig: AENG_colour_mult (fallen/DDEngine/Source/aeng.cpp)
+// Component-wise multiply two packed RGB colours (each channel * channel / 256).
+ULONG AENG_colour_mult(ULONG c1, ULONG c2);
+
+// uc_orig: AENG_draw_dirt (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_dirt(void);
+
+// uc_orig: AENG_draw_pows (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_pows(void);
+
+// ---------------------------------------------------------------------------
+// Globals for chunk 3: balloons, sky, rect/tri 2D draw, people messages,
+//                      bike wheel, detail levels, floor tile infrastructure
+// ---------------------------------------------------------------------------
+
+// uc_orig: AENG_AA_LEFT (fallen/DDEngine/Source/aeng.cpp)
+#define AENG_AA_LEFT 20
+// uc_orig: AENG_AA_TOP (fallen/DDEngine/Source/aeng.cpp)
+#define AENG_AA_TOP 20
+// uc_orig: AENG_AA_PIX_SIZE (fallen/DDEngine/Source/aeng.cpp)
+#define AENG_AA_PIX_SIZE 4
+// uc_orig: AENG_AA_BUF_SIZE (fallen/DDEngine/Source/aeng.cpp)
+// Per-person shadow-silhouette sub-rect resolution (original value). GPU
+// path renders supersampled+MSAA and the page is sampled bilinear. The
+// shadow page packs AENG_NUM_SHADOWS persons 2×2, so the page texture
+// must be 2× this (TEXTURE_SHADOW_SIZE).
+#define AENG_AA_BUF_SIZE 32
+
+// uc_orig: MAP_SIZE_TWEAK (fallen/DDEngine/Source/aeng.cpp)
+// Extra padding on MAP_WIDTH/2 and MAP_HEIGHT/2 for vertex arrays.
+#define MAP_SIZE_TWEAK 0
+
+// uc_orig: AENG_upper (fallen/DDEngine/Source/aeng.cpp)
+// Per-vertex lighting/UV data for the upper (hi-res) ground tile grid.
+// Cyclic 64×64 buffer indexed as [x & 63][z & 63] — covers a window around the
+// camera; full map is wider, the mask wraps coords into the tile cache.
+extern POLY_Point AENG_upper[MAP_WIDTH / 2 + MAP_SIZE_TWEAK][MAP_HEIGHT / 2 + MAP_SIZE_TWEAK];
+
+// uc_orig: AENG_lower (fallen/DDEngine/Source/aeng.cpp)
+// Per-vertex lighting/UV data for the lower ground tile grid (same cyclic
+// indexing as AENG_upper).
+extern POLY_Point AENG_lower[MAP_WIDTH / 2 + MAP_SIZE_TWEAK * 2][MAP_HEIGHT / 2 + MAP_SIZE_TWEAK * 2];
+
+// uc_orig: AENG_SKY_TYPE_NIGHT (fallen/DDEngine/Source/aeng.cpp)
+#define AENG_SKY_TYPE_NIGHT 0
+// uc_orig: AENG_SKY_TYPE_DAY (fallen/DDEngine/Source/aeng.cpp)
+#define AENG_SKY_TYPE_DAY 1
+
+// uc_orig: AENG_torch_on (fallen/DDEngine/Source/aeng.cpp)
+// Non-zero when the player's torch/flashlight is enabled.
+extern SLONG AENG_torch_on;
+
+// uc_orig: AENG_shadows_on (fallen/DDEngine/Source/aeng.cpp)
+// Non-zero when shadow rendering is active.
+extern SLONG AENG_shadows_on;
+
+// uc_orig: RRect (fallen/DDEngine/Source/aeng.cpp)
+// Deferred screen-space rectangle entry, queued via AENG_draw_rectr, flushed by draw_all_boxes.
+struct RRect {
+    SLONG x;
+    SLONG y;
+    SLONG w;
+    SLONG h;
+    SLONG col;
+    SLONG layer;
+    SLONG page;
+};
+
+// uc_orig: rrect (fallen/DDEngine/Source/aeng.cpp)
+// Ring buffer of deferred rectangle draw calls.
+extern RRect rrect[2000];
+
+// uc_orig: next_rrect (fallen/DDEngine/Source/aeng.cpp)
+// Next free slot in rrect[]; starts at 1, reset to 0 after flush.
+extern SLONG next_rrect;
+
+// uc_orig: MAX_WIDTH_DRAWN (fallen/DDEngine/Source/aeng.cpp)
+#define MAX_WIDTH_DRAWN 100
+
+// uc_orig: HALF_COL (fallen/DDEngine/Source/aeng.cpp)
+// In-place halves each colour channel of a packed ARGB value.
+#define HALF_COL(col) (col) = ((col) >> 2) & 0xff3f3f3f
+
+// uc_orig: show_facet (fallen/DDEngine/Source/aeng.cpp)
+// Evaluates sizeof(thing) for side-effects only — "bin this" debug marker.
+#define show_facet(thing) sizeof(thing)
+
+// uc_orig: show_gamut_lo (fallen/DDEngine/Source/aeng.cpp)
+// Debug stub for visualising lo-res gamut cells.
+void show_gamut_lo(SLONG x, SLONG z);
+
+// uc_orig: AENG_draw_released_balloons (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_released_balloons(void);
+
+// uc_orig: draw_all_boxes (fallen/DDEngine/Source/aeng.cpp)
+// Flushes all queued AENG_draw_rectr rectangles via AENG_draw_rect.
+void draw_all_boxes(void);
+
+// uc_orig: AENG_draw_people_messages (fallen/DDEngine/Source/aeng.cpp)
+void AENG_draw_people_messages(void);
+
+// uc_orig: AENG_set_bike_wheel_rotation (fallen/DDEngine/Source/aeng.cpp)
+// Updates the UV coordinates on bike wheel prim faces to animate wheel spin.
+void AENG_set_bike_wheel_rotation(UWORD rot, UBYTE prim);
+
+// uc_orig: index_lookup (fallen/DDEngine/Source/aeng.cpp)
+// Maps quad corner index 0-3 to face winding order for roof tile rendering inside AENG_draw_city.
+extern UBYTE index_lookup[4];
+
+// ---------------------------------------------------------------------------
+// Globals for chunk 5a: far facets, warehouse renderer, screen shot, FPS, fade
+// ---------------------------------------------------------------------------
+
+// uc_orig: record_video (fallen/DDEngine/Source/aeng.cpp)
+// When non-zero, AENG_screen_shot dumps a frame every game tick (debug video recording).
+extern UBYTE record_video;
+
+// uc_orig: AENG_draw_warehouse (fallen/DDEngine/Source/aeng.cpp)
+// Renders interior warehouse/building scenes (migrated to new/aeng.cpp).
+void AENG_draw_warehouse(void);
+
+// ---------------------------------------------------------------------------
+// Globals for chunk 5b: top-level draw, viewport, editor helpers, inside floor
+// ---------------------------------------------------------------------------
+
+// uc_orig: AENG_transparent_warehouses (fallen/DDEngine/Source/aeng.cpp)
+// When non-zero, warehouse geometry is rendered on top of the city view (debug toggle).
+extern UBYTE AENG_transparent_warehouses;
+
+// uc_orig: AENG_drawing_a_warehouse (fallen/DDEngine/Source/aeng.cpp)
+// Set to UC_TRUE during the warehouse rendering pass; consulted by facet.cpp
+// to skip outdoor shadow rendering on warehouse geometry.
+extern SLONG AENG_drawing_a_warehouse;
+
+#endif // ENGINE_GRAPHICS_PIPELINE_AENG_GLOBALS_H

@@ -1,0 +1,548 @@
+// Particle system — fixed-size pool of 2048 Particle structs, used for smoke, sparks, blood, etc.
+// Pool is split into a doubly-linked "used" list (iterated backwards) and a singly-linked "free" list.
+// particles[0] is a permanent sentinel so that the used-list always has a non-null head.
+
+#include "engine/platform/sdl3_bridge.h"
+#include "engine/core/rng.h"
+#include "things/core/thing.h" // CLASS_PERSON, Thing, GameCoord, THING_find_sphere, TO_THING
+#include "game/game_types.h"
+#include "engine/graphics/pipeline/poly.h" // POLY_PAGE_FLAMES2, POLY_PAGE_STEAM, POLY_PAGE_SMOKECLOUD2
+#include "engine/audio/sound.h"
+#include "ai/pcom.h"
+#include "things/characters/anim_ids.h"
+#include "camera/fc_globals.h"
+#include "things/core/interact.h"
+#include "engine/physics/collide.h"
+
+#include "engine/effects/psystem_globals.h"
+#include "engine/graphics/graphics_engine/game_graphics_engine.h" // ge_texture_get_size
+#include "map/pap.h" // PAP_calc_map_height_at
+
+// fire_pal is a 256-entry RGB palette (768 bytes) loaded from data\flames1.pal by figure.cpp.
+// Alpha value of a PFLAG_FIRE particle indexes into the palette to give a fire colour gradient.
+// uc_orig: fire_pal (fallen/DDEngine/Source/figure.cpp)
+extern UBYTE fire_pal[768];
+
+// uc_orig: GAMEMENU_menu_type (fallen/Source/gamemenu.cpp)
+extern SLONG GAMEMENU_menu_type;
+
+// uc_orig: is_person_dead (fallen/Source/Person.cpp)
+extern SLONG is_person_dead(Thing* p_person);
+
+// uc_orig: set_person_dead (fallen/Source/Person.cpp)
+extern void set_person_dead(Thing* p, Thing* killer, SLONG death_type, SLONG behind, SLONG height);
+
+// uc_orig: PARTICLE_Reset (fallen/Source/psystem.cpp)
+void PARTICLE_Reset()
+{
+    SLONG c0;
+
+    memset((UBYTE*)particles, 0, sizeof(particles));
+    particle_count = 0;
+
+    for (c0 = 0; c0 < PSYSTEM_MAX_PARTICLES; c0++) {
+        particles[c0].next = c0 + 1;
+        particles[c0].prev = c0 - 1;
+    }
+    particles[PSYSTEM_MAX_PARTICLES - 1].next = 0;
+    // particles[0] is sacrificed as sentinel; real allocations start at index 1
+    next_free = 1;
+    next_used = 0;
+    prev_tick = sdl3_get_ticks();
+    first_pass = 1;
+}
+
+// uc_orig: PARTICLE_Run (fallen/Source/psystem.cpp)
+void PARTICLE_Run()
+{
+    SLONG tx, ty, tz;
+    Particle* p;
+    SLONG trans;
+    SLONG palndx;
+    UBYTE isWare;
+
+    // Special case: keep near-ground particles alive when the player is carrying a weapon,
+    // so bullet-trail particles don't pop out near the ground.
+    isWare = (FC_cam->focus->Class == CLASS_PERSON && FC_cam->focus->Genus.Person->Ware);
+
+    // local_ratio: fixed-point elapsed-time ratio. 1<<TICK_SHIFT = one normal tick elapsed.
+    // ULONG avoids a negative ratio on very fast frames (signed overflow in original).
+    ULONG local_ratio, local_shift;
+    // BUGFIX-OC-TICK-OVERFLOW: SLONG → DWORD → uint64_t
+    uint64_t cur_tick;
+    SLONG tick_diff;
+
+    cur_tick = sdl3_get_ticks();
+    tick_diff = (SLONG)(cur_tick - prev_tick);
+
+    // Tick-base reference in milliseconds for local_ratio fixed-point
+    // scaling. Particle velocity formulas in PARTICLE_Add were calibrated
+    // against the original global NORMAL_TICK_TOCK = 1000/15 = 66.67 ms
+    // (15 Hz reference) — see UC_PARTICLE_SCALING_HZ in game_types.h for
+    // why this is 15 and not 20 or 30. Wall-clock-correct via local_ratio.
+    static constexpr SLONG PSYSTEM_TICK_BASE_MS = 1000 / UC_PARTICLE_SCALING_HZ;
+
+    if (first_pass) {
+        tick_diff = PSYSTEM_TICK_BASE_MS; // pretend exactly one tick elapsed on first call
+        first_pass = 0;
+    }
+    local_shift = TICK_SHIFT;
+    local_ratio = (tick_diff << local_shift) / (PSYSTEM_TICK_BASE_MS);
+
+    if (local_ratio < 256) {
+        // Frame was too short — skip logic updates this frame; position still integrates via constant TICK_RATIO.
+        local_ratio = 0;
+    } else
+        prev_tick = cur_tick;
+
+    // Logical-tick counter used to throttle PFLAG_HURTPEOPLE damage (see below). Advances
+    // only on open-gate ticks (local_ratio > 255), i.e. once per simulated tick regardless
+    // of frame rate. The original threw away damage with GAME_TURN & 0x1, but at high frame
+    // rates the open-gate condition is phase-locked to even GAME_TURN values, so that test
+    // never coincided with an open gate and steam/fire never hurt anyone. Counting ticks
+    // locally restores the intended "every other tick" cadence independent of frame rate.
+    static ULONG hurt_logic_tick = 0;
+    if (local_ratio > 255)
+        hurt_logic_tick++;
+
+    if (!particle_count)
+        return;
+
+    // Walk backwards through the used list: next_used → ... → 0 (sentinel).
+    // Backwards traversal lets us safely unlink the current particle during iteration.
+    for (p = particles + next_used; p != particles;) {
+        // POSITION INTEGRATION — uses fixed TICK_RATIO, runs every frame for smooth motion at high fps.
+        tx = p->x + ((p->dx * TICK_RATIO) >> TICK_SHIFT);
+        ty = p->y + ((p->dy * TICK_RATIO) >> TICK_SHIFT);
+        tz = p->z + ((p->dz * TICK_RATIO) >> TICK_SHIFT);
+
+        // Gravity: apply constant downward acceleration to dy each frame (no terminal velocity).
+        if (p->flags & PFLAG_GRAVITY) {
+            p->dy -= (0xff * TICK_RATIO) >> TICK_SHIFT;
+        }
+
+        if (p->flags & PFLAG_SPRITEANI) {
+            p->sprite += 4;
+        }
+
+        // LOGICAL-TICK GATE — only run simulation updates when a full tick's worth of time has passed.
+        if (local_ratio > 255) {
+            // PFLAG_WANDER: random velocity perturbation each tick; used for smoke billowing.
+            if (p->flags & PFLAG_WANDER) {
+                p->dx += ((uc_rand() & 0x1f) - 0xf) * 4;
+                p->dy += ((uc_rand() & 0x1f) - 0xf) * 4;
+                p->dz += ((uc_rand() & 0x1f) - 0xf) * 4;
+            }
+
+            // PFLAG_DRIFT: sinusoidal drift — unimplemented, code was commented out in original.
+            if (p->flags & PFLAG_DRIFT) {
+                // (unimplemented in original)
+            }
+
+            // PFLAG_DAMPING: horizontal friction only (Y not damped); factor ~0.957 per tick.
+            if (p->flags & PFLAG_DAMPING) {
+                p->dx = (p->dx * 245) >> 8;
+                p->dz = (p->dz * 245) >> 8;
+            }
+
+            // PFLAG_FADE2: alpha fade that runs only on odd life values — effectively half the rate of PFLAG_FADE.
+            if ((p->flags & PFLAG_FADE2) && (p->life & 1)) {
+                ULONG diff = 0x01000000 * ((p->fade * local_ratio) >> local_shift);
+                if (p->flags & PFLAG_INVALPHA) {
+                    if ((p->colour & 0xFF000000) < 0xFF000000 - diff)
+                        p->colour += diff;
+                    else
+                        p->life = 1;
+                } else {
+                    if ((p->colour & 0xFF000000) > diff)
+                        p->colour -= diff;
+                    else
+                        p->life = 1;
+                }
+            }
+
+            // PFLAG_FADE: standard per-tick alpha fade; kills particle when fully transparent.
+            if (p->flags & PFLAG_FADE) {
+                ULONG diff = 0x01000000 * ((p->fade * local_ratio) >> local_shift);
+                if (p->flags & PFLAG_INVALPHA) {
+                    if ((p->colour & 0xFF000000) < 0xFF000000 - diff)
+                        p->colour += diff;
+                    else
+                        p->life = 1;
+                } else {
+                    if ((p->colour & 0xFF000000) > diff)
+                        p->colour -= diff;
+                    else
+                        p->life = 1;
+                }
+            }
+
+            // PFLAG_FIRE: colour cycles through the fire palette based on alpha value.
+            // As alpha decreases (particle fades), colour shifts from white-hot to dark red.
+            if (p->flags & PFLAG_FIRE) {
+                trans = (p->colour & 0xFF000000) >> 24;
+                palndx = (256 - trans) * 3;
+                trans <<= 24;
+                p->colour = trans + (fire_pal[palndx] << 16) + (fire_pal[palndx + 1] << 8) + fire_pal[palndx + 2];
+            }
+
+            // PFLAG_BOUNCE: reflects off terrain; energy loss factor ~0.703.
+            // When nearly stopped (|dy| < 256), also applies horizontal friction.
+            if (p->flags & PFLAG_BOUNCE) {
+                SLONG tmpy = PAP_calc_map_height_at(tx >> 8, tz >> 8) << 8;
+                if (ty < tmpy) {
+                    ty -= tmpy;
+                    ty = tmpy - ty;
+                    p->dy = -(p->dy * 180) >> 8;
+                    if (abs(p->dy) < 256) {
+                        p->dx = (p->dx * 180) >> 8;
+                        p->dz = (p->dz * 180) >> 8;
+                    }
+                }
+            } else
+                // Non-bouncing ground collision: kill particle when it goes below terrain height.
+                // isWare exception: bullet-trail particles stay alive near the ground when player is armed.
+                if ((ty >> 8) < PAP_calc_map_height_at(tx >> 8, tz >> 8)) {
+                    if (p->flags & PFLAG_COLLIDE) {
+                        // PFLAG_COLLIDE: stub, not implemented in original
+                    } else {
+                        if (!isWare)
+                            p->life = 1;
+                    }
+
+                    // PFLAG_EXPLODE_ON_IMPACT: spawns a PYRO_WHOOMPH explosion on ground hit.
+                    // Shockwave radius 0x140 (320 world units), strength 80.
+                    if (p->flags & PFLAG_EXPLODE_ON_IMPACT) {
+                        GameCoord pos = { tx, 0, tz };
+                        pos.Y = PAP_calc_map_height_at(tx >> 8, tz >> 8) << 8;
+                        pos.Y += 1024;
+                        Thing* pyro = PYRO_create(pos, PYRO_WHOOMPH);
+                        if (pyro)
+                            pyro->Genus.Pyro->counter = 0;
+
+                        create_shockwave(
+                            tx >> 8,
+                            ty >> 8,
+                            tz >> 8,
+                            0x140,
+                            80,
+                            NULL);
+                    }
+                }
+
+            // PFLAG_LEAVE_TRAIL: spawns two child fire particles per tick at the current position.
+            // Used for flaming projectile trails (e.g. Molotov in flight).
+            if (p->flags & PFLAG_LEAVE_TRAIL) {
+                PARTICLE_Add(
+                    tx + (Random() & 0x9fff) - 0x4fff,
+                    ty + (Random() & 0x9fff) - 0x4fff,
+                    tz + (Random() & 0x9fff) - 0x4fff,
+                    0, 0, 0,
+                    POLY_PAGE_FLAMES2, 2 + ((Random() & 3) << 2), 0x7FFFFFFF,
+                    PFLAG_SPRITEANI | PFLAG_SPRITELOOP | PFLAG_FIRE | PFLAG_FADE | PFLAG_RESIZE,
+                    300, 40, 1, 3, -1);
+                PARTICLE_Add(
+                    tx + (Random() & 0x4fff) - 0x27ff,
+                    ty + (Random() & 0x4fff) - 0x27ff,
+                    tz + (Random() & 0x4fff) - 0x27ff,
+                    p->dx + (Random() & 0xfff) - 0x7ff >> 3,
+                    p->dy + (Random() & 0xfff) - 0x7ff >> 3,
+                    p->dz + (Random() & 0xfff) - 0x7ff >> 3,
+                    POLY_PAGE_FLAMES2, 2 + ((Random() & 3) << 2), 0x7FFFFFFF,
+                    PFLAG_SPRITEANI | PFLAG_SPRITELOOP | PFLAG_FIRE | PFLAG_FADE | PFLAG_RESIZE,
+                    300, 60, 1, 2, -1);
+            }
+
+            // PFLAG_RESIZE: grow/shrink size each tick. Kills particle if size drops to 0.
+            // resize is signed: positive = grow, negative = shrink.
+            if (p->flags & PFLAG_RESIZE) {
+                SLONG temp = p->size;
+                // (SLONG) casts: local_ratio is ULONG — without them a negative
+                // resize wraps to a huge unsigned value and the particle
+                // balloons to the size cap instead of shrinking.
+                temp += ((SLONG)p->resize * (SLONG)local_ratio) >> local_shift;
+                if (temp < 1) {
+                    temp = 1;
+                    p->life = 1;
+                }
+                if (temp > 255)
+                    temp = 255;
+                p->size = temp;
+            }
+
+            // PFLAG_RESIZE2: same as PFLAG_RESIZE but size is 16-bit fixed-point (pre-shifted <<8 at spawn).
+            if (p->flags & PFLAG_RESIZE2) {
+                SLONG temp = p->size;
+                // (SLONG) casts: see PFLAG_RESIZE above — negative resize must
+                // not wrap against the unsigned local_ratio.
+                temp += ((SLONG)p->resize * (SLONG)local_ratio) >> local_shift;
+                if (temp < 1)
+                    p->life = 1;
+                SATURATE(temp, 1, 65535);
+                p->size = temp;
+            }
+
+            // PFLAG_HURTPEOPLE: deals fire damage to nearby persons every other tick.
+            // Sphere query radius 0xa0, actual hit radius 0x40.
+            if (p->flags & PFLAG_HURTPEOPLE) {
+                // Throttle to every other logical tick (original cadence). Uses the
+                // local logical-tick counter instead of GAME_TURN parity — see the
+                // hurt_logic_tick definition above for why GAME_TURN & 0x1 never fired.
+                if (hurt_logic_tick & 0x1) {
+                    SLONG i;
+                    UWORD hurt[8];
+                    SLONG num;
+
+                    num = THING_find_sphere(
+                        p->x >> 8,
+                        p->y >> 8,
+                        p->z >> 8,
+                        0xa0,
+                        hurt,
+                        8,
+                        1 << CLASS_PERSON);
+
+                    for (i = 0; i < num; i++) {
+                        Thing* p_hurt = TO_THING(hurt[i]);
+
+                        if (is_person_dead(p_hurt)) {
+                            // Don't hurt dead people.
+                        } else {
+                            SLONG dx = abs(p->x - p_hurt->WorldPos.X >> 8);
+                            SLONG dz = abs(p->z - p_hurt->WorldPos.Z >> 8);
+                            SLONG dist = QDIST2(dx, dz);
+
+                            if (abs(dist) < 0x40) {
+                                SLONG junkx;
+                                SLONG junkz;
+                                SLONG ytop;
+                                SLONG ybot;
+
+                                calc_sub_objects_position(
+                                    p_hurt,
+                                    0,
+                                    SUB_OBJECT_LEFT_FOOT,
+                                    &junkx,
+                                    &ybot,
+                                    &junkz);
+
+                                calc_sub_objects_position(
+                                    p_hurt,
+                                    0,
+                                    SUB_OBJECT_HEAD,
+                                    &junkx,
+                                    &ytop,
+                                    &junkz);
+
+                                ybot <<= 8;
+                                ytop <<= 8;
+
+                                ybot += p_hurt->WorldPos.Y;
+                                ytop += p_hurt->WorldPos.Y;
+
+                                if (WITHIN(p->y, ybot - 0x2000, ytop + 0x2000)) {
+                                    PainSound(p_hurt);
+
+                                    if ((p_hurt->Genus.Person->Flags2 & FLAG2_PERSON_INVULNERABLE) || (p_hurt->Genus.Person->pcom_bent & PCOM_BENT_PLAYERKILL)) {
+                                        // Nothing hurts this person.
+                                    } else {
+                                        p_hurt->Genus.Person->Health -= (0x40 - dist >> 4) + 1;
+                                    }
+
+                                    if (p_hurt->Genus.Person->Health <= 0) {
+                                        set_person_dead(
+                                            p_hurt,
+                                            NULL,
+                                            PERSON_DEATH_TYPE_OTHER,
+                                            UC_FALSE,
+                                            UC_FALSE);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+        } // local_ratio > 255
+
+        p->x = tx;
+        p->y = ty;
+        p->z = tz;
+
+        // Lifetime decrement: life -= elapsed ticks (fractional on fast frames).
+        // "ending too late is Real Bad" — leaked particles stay in the used list indefinitely.
+        p->life -= local_ratio >> local_shift;
+
+        // Recycle dead particle: unlink from used list, prepend to free list.
+        if (p->life <= 0) {
+            SWORD idx = p - particles, temp = p->prev;
+            p->priority = 0;
+            particle_count--;
+
+            // Unlink from used list.
+            if (p->next)
+                particles[p->next].prev = p->prev;
+            if (p->prev)
+                particles[p->prev].next = p->next;
+            if (next_used == idx) {
+                next_used = p->prev;
+                particles[next_used].next = 0;
+            }
+            p->prev = 0;
+
+            // Prepend to free list.
+            particles[next_free].prev = idx;
+            p->next = next_free;
+            next_free = idx;
+
+            p = particles + temp; // advance iterator: temp was saved before unlink
+        } else
+            p = particles + p->prev;
+    }
+}
+
+// uc_orig: PARTICLE_AddParticle (fallen/Source/psystem.cpp)
+UWORD PARTICLE_AddParticle(Particle& p)
+{
+    UWORD new_particle;
+
+    // No new particles during pause/menu — prevents effects accumulating while frozen.
+    if (GAMEMENU_menu_type != 0 /*GAMEMENU_MENU_TYPE_NONE*/) {
+        return 0;
+    }
+
+    if (particle_count == PSYSTEM_MAX_PARTICLES)
+        return 0; // pool exhausted — silently drop
+
+    if (!next_free)
+        return 0; // free list empty (shouldn't happen if count check passed)
+
+    // PFLAG_RESIZE2 init: pre-shift size into 16-bit fixed-point; auto-compute shrink rate if not set.
+    if (p.flags & PFLAG_RESIZE2) {
+        p.size <<= 8;
+        if (!p.resize) {
+            p.resize = -(p.size / p.life);
+        }
+    }
+
+    // Pop from free list.
+    new_particle = next_free;
+    next_free = particles[next_free].next;
+    particles[next_free].prev = 0;
+
+    particles[new_particle] = p;
+    particles[new_particle].next = 0;
+    particles[new_particle].priority = 1;
+
+    // Append to tail of used list.
+    particles[next_used].next = new_particle;
+    particles[new_particle].prev = next_used;
+    next_used = new_particle;
+
+    return ++particle_count;
+}
+
+// uc_orig: PARTICLE_Add (fallen/Source/psystem.cpp)
+UWORD PARTICLE_Add(SLONG x, SLONG y, SLONG z, SLONG dx, SLONG dy, SLONG dz, UWORD page, UWORD sprite, SLONG colour, SLONG flags, SLONG life, UBYTE size, UBYTE priority, SBYTE fade, SBYTE resize)
+{
+    Particle p;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.dx = dx;
+    p.dy = dy;
+    p.dz = dz;
+    p.page = page;
+    p.sprite = sprite;
+    p.colour = colour;
+    p.flags = flags;
+    p.life = life;
+    p.size = size;
+    p.priority = priority;
+    p.resize = resize;
+    p.fade = fade;
+    return PARTICLE_AddParticle(p);
+}
+
+#include "engine/graphics/geometry/sprite.h"
+
+// uc_orig: PARTICLE_Draw (fallen/DDEngine/Source/drawxtra.cpp)
+// Iterates the live-particle linked list (from next_used back to sentinel) and renders
+// each particle as a textured sprite. Sprite sheet indexing: sprite&3 gives the sheet
+// split mode (0=full, 1=half, 2=quarter), sprite>>2 gives the cell index within the sheet.
+void PARTICLE_Draw()
+{
+    UBYTE ndx;
+    Particle* p;
+    float u, v, w, h, sz;
+
+    for (p = particles + next_used; p != particles; p = particles + p->prev) {
+        if (!p->sprite) {
+            u = 0;
+            v = 0;
+            w = 1;
+            h = 1;
+        } else {
+            ndx = p->sprite >> 2;
+            // Frame index always wraps within the atlas. Original code masked
+            // ndx only under PFLAG_SPRITELOOP and relied on Wrap address mode
+            // for the no-SPRITELOOP case — UVs past 1.0 silently wrapped at
+            // the sampler. We render with Clamp (to kill edge bleed between
+            // atlas frames), so the wrap has to happen here instead — without
+            // it short atlas anims (grenade explosion flash, etc.) freeze on
+            // the last frame for the rest of their life. Sample bleed between
+            // adjacent frames is already handled by the half-texel inset below.
+            switch (p->sprite & 3) {
+            case 1: // split in half each way
+                ndx &= 3;
+                u = ndx & 1;
+                v = ndx >> 1;
+                u *= 0.5f;
+                v *= 0.5f;
+                w = 0.5f;
+                h = 0.5f;
+                break;
+            case 2: // split in quarters each way
+                ndx &= 0xf;
+                u = ndx & 3;
+                v = ndx >> 2;
+                u *= 0.25f;
+                v *= 0.25f;
+                w = 0.25f;
+                h = 0.25f;
+                break;
+            }
+            // Half-texel UV inset to kill bilinear-filter bleed between
+            // atlas frames. Without inset, sampling at exactly the
+            // frame boundary blends a pixel from the neighbouring frame
+            // into the edge — visible as a bright 1-pixel line along
+            // sprite borders (e.g., top of splash billboard). Inset
+            // shrinks each frame's UV range inward by 0.5 texels on
+            // every side. Clamp address mode would not help here:
+            // Clamp acts only at the OUTER texture edge (uv=0 or 1),
+            // not at sub-region boundaries inside the atlas.
+            int32_t tex_size = ge_texture_get_size(p->page);
+            if (tex_size > 0) {
+                float half_texel = 0.5f / float(tex_size);
+                u += half_texel;
+                v += half_texel;
+                w -= 2.0f * half_texel;
+                h -= 2.0f * half_texel;
+            }
+        }
+        sz = float(p->size);
+        if (p->flags & PFLAG_RESIZE2)
+            sz *= 0.00390625f; // 1/256: undo the <<8 fixed-point pre-shift applied at spawn.
+        SPRITE_draw_tex(
+            float(p->x >> 8),
+            float(p->y >> 8),
+            float(p->z >> 8),
+            sz,
+            p->colour,
+            0xff000000,
+            p->page,
+            u, v, w, h,
+            SPRITE_SORT_NORMAL);
+    }
+}

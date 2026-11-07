@@ -1,0 +1,550 @@
+#include "ui/hud/eng_map.h"
+#include "ui/hud/eng_map_globals.h"
+#include "engine/platform/sdl3_bridge.h"
+
+#include "engine/platform/uc_common.h"
+#include <math.h>
+
+#include "game/game_types.h"
+
+#include "engine/graphics/pipeline/poly.h"
+#include "engine/graphics/text/menufont.h"
+#include "engine/core/matrix.h"
+#include "missions/memory_globals.h"
+
+// EWAY_get_mess returns the message string for a beacon label.
+extern CBYTE* EWAY_get_mess(SLONG index);
+
+// Used in MAP_beacon_create to bounds-check the message index.
+extern SLONG EWAY_mess_upto;
+
+// MAP_SCREEN_X/Y: world position → virtual screen position.
+// MAP_SCREEN_IX/IY: integer world position (>>8 units) → virtual screen position.
+// MAP_WORLD_X/Z: virtual screen position → world position.
+// uc_orig: MAP_SCREEN_X (fallen/DDEngine/Source/engineMap.cpp)
+#define MAP_SCREEN_X(world_x) (MAP_screen_x + ((world_x) - MAP_world_x) * MAP_scale_x)
+// uc_orig: MAP_SCREEN_Y (fallen/DDEngine/Source/engineMap.cpp)
+#define MAP_SCREEN_Y(world_z) (MAP_screen_y + ((world_z) - MAP_world_z) * MAP_scale_y)
+// uc_orig: MAP_SCREEN_IX (fallen/DDEngine/Source/engineMap.cpp)
+#define MAP_SCREEN_IX(world_x) (MAP_screen_x + (((float)(world_x)) * (1.0f / 256.0f) - MAP_world_x) * MAP_scale_x)
+// uc_orig: MAP_SCREEN_IY (fallen/DDEngine/Source/engineMap.cpp)
+#define MAP_SCREEN_IY(world_z) (MAP_screen_y + (((float)(world_z)) * (1.0f / 256.0f) - MAP_world_z) * MAP_scale_y)
+// uc_orig: MAP_WORLD_X (fallen/DDEngine/Source/engineMap.cpp)
+#define MAP_WORLD_X(screen_x) (((screen_x) - MAP_screen_x) / MAP_scale_x + MAP_world_x)
+// uc_orig: MAP_WORLD_Z (fallen/DDEngine/Source/engineMap.cpp)
+#define MAP_WORLD_Z(screen_y) (((screen_y) - MAP_screen_y) / MAP_scale_y + MAP_world_z)
+
+// Returns a grey shade (as ARGB) based on distance from map centre.
+// Used to fade out map sprites and dots towards the edge.
+// uc_orig: MAP_fadeout_colour (fallen/DDEngine/Source/engineMap.cpp)
+static ULONG MAP_fadeout_colour(float sx, float sy)
+{
+    float dx = (sx - MAP_screen_x) * (1.0F / 0.38F);
+    float dy = (sy - MAP_screen_y) * (1.0F / 0.48F);
+    float dist;
+    float fmul;
+    SLONG imul;
+    ULONG colour;
+
+    dist = dx * dx + dy * dy;
+    dist *= dist;
+    fmul = 1.0F - dist;
+
+    imul = SLONG(fmul * 255.0F);
+
+    if (imul < 0) {
+        imul = 0;
+    }
+
+    colour = imul | (imul << 8);
+    colour |= colour << 16;
+
+    return colour;
+}
+
+// Draws a prim model (vehicle/special item) projected onto the 2D map.
+// Uses a simplified top-down orthographic projection centred at (cx, cy).
+// uc_orig: MAP_draw_prim (fallen/DDEngine/Source/engineMap.cpp)
+static void MAP_draw_prim(SLONG prim, float cx, float cy, float yaw, float scale)
+{
+    SLONG i;
+
+    SLONG p0;
+    SLONG p1;
+    SLONG p2;
+    SLONG p3;
+    SLONG page;
+
+    float x;
+    float y;
+    float z;
+
+    float X;
+    float Y;
+    float Z;
+
+    float matrix[9];
+
+    PrimObject* po;
+    POLY_Point* pp;
+
+    PrimFace4* p_f4;
+    PrimFace3* p_f3;
+
+    POLY_Point* tri[3];
+    POLY_Point* quad[4];
+
+    MATRIX_calc(matrix, yaw + prim, -0.5F, 0.0F);
+
+    // Scale down to 1 map square dimensions.
+    matrix[0] *= 1.0F / 256.0F;
+    matrix[1] *= 1.0F / 256.0F;
+    matrix[2] *= 1.0F / 256.0F;
+    matrix[3] *= 1.0F / 256.0F;
+    matrix[4] *= 1.0F / 256.0F;
+    matrix[5] *= 1.0F / 256.0F;
+    matrix[6] *= 1.0F / 256.0F;
+    matrix[7] *= 1.0F / 256.0F;
+    matrix[8] *= 1.0F / 256.0F;
+
+    // Correct for 4:3 aspect ratio.
+    matrix[3] *= 1.0F / 1.33F;
+    matrix[4] *= 1.0F / 1.33F;
+    matrix[5] *= 1.0F / 1.33F;
+
+    po = &prim_objects[prim];
+    pp = &POLY_buffer[0];
+
+    for (i = po->StartPoint; i < po->EndPoint; i++) {
+        x = float(prim_points[i].X);
+        y = float(prim_points[i].Y);
+        z = float(prim_points[i].Z);
+
+        MATRIX_MUL(matrix, x, y, z);
+
+        z += 1.0F;
+
+        ASSERT(z > 0.001F);
+
+        Z = scale / z;
+        X = x * Z;
+        Y = y * Z;
+        X = cx - X;
+        Y = cy - Y;
+
+        X *= MAP_screen_size_x;
+        Y *= MAP_screen_size_y;
+
+        pp->x = x;
+        pp->y = y;
+        pp->X = X;
+        pp->Y = Y;
+        pp->Z = Z;
+        pp->z = z;
+        pp->colour = 0x00ffffff;
+        pp->specular = 0xff000000;
+
+        POLY_setclip(pp);
+
+        pp += 1;
+    }
+
+    POLY_buffer_upto = po->EndPoint - po->StartPoint;
+
+    for (i = po->StartFace4; i < po->EndFace4; i++) {
+        p_f4 = &prim_faces4[i];
+
+        p0 = p_f4->Points[0] - po->StartPoint;
+        p1 = p_f4->Points[1] - po->StartPoint;
+        p2 = p_f4->Points[2] - po->StartPoint;
+        p3 = p_f4->Points[3] - po->StartPoint;
+
+        ASSERT(WITHIN(p0, 0, POLY_buffer_upto - 1));
+        ASSERT(WITHIN(p1, 0, POLY_buffer_upto - 1));
+        ASSERT(WITHIN(p2, 0, POLY_buffer_upto - 1));
+        ASSERT(WITHIN(p3, 0, POLY_buffer_upto - 1));
+
+        quad[0] = &POLY_buffer[p0];
+        quad[1] = &POLY_buffer[p1];
+        quad[2] = &POLY_buffer[p2];
+        quad[3] = &POLY_buffer[p3];
+
+        if (POLY_valid_quad(quad)) {
+            quad[0]->u = float(p_f4->UV[0][0] & 0x3f) * (1.0F / 32.0F);
+            quad[0]->v = float(p_f4->UV[0][1]) * (1.0F / 32.0F);
+            quad[1]->u = float(p_f4->UV[1][0]) * (1.0F / 32.0F);
+            quad[1]->v = float(p_f4->UV[1][1]) * (1.0F / 32.0F);
+            quad[2]->u = float(p_f4->UV[2][0]) * (1.0F / 32.0F);
+            quad[2]->v = float(p_f4->UV[2][1]) * (1.0F / 32.0F);
+            quad[3]->u = float(p_f4->UV[3][0]) * (1.0F / 32.0F);
+            quad[3]->v = float(p_f4->UV[3][1]) * (1.0F / 32.0F);
+
+            page = p_f4->UV[0][0] & 0xc0;
+            page <<= 2;
+            page |= p_f4->TexturePage;
+
+            POLY_add_quad(quad, page, !(p_f4->DrawFlags & POLY_FLAG_DOUBLESIDED));
+        }
+    }
+
+    for (i = po->StartFace3; i < po->EndFace3; i++) {
+        p_f3 = &prim_faces3[i];
+
+        p0 = p_f3->Points[0] - po->StartPoint;
+        p1 = p_f3->Points[1] - po->StartPoint;
+        p2 = p_f3->Points[2] - po->StartPoint;
+
+        ASSERT(WITHIN(p0, 0, POLY_buffer_upto - 1));
+        ASSERT(WITHIN(p1, 0, POLY_buffer_upto - 1));
+        ASSERT(WITHIN(p2, 0, POLY_buffer_upto - 1));
+
+        tri[0] = &POLY_buffer[p0];
+        tri[1] = &POLY_buffer[p1];
+        tri[2] = &POLY_buffer[p2];
+
+        if (POLY_valid_triangle(tri)) {
+            tri[0]->u = float(p_f3->UV[0][0] & 0x3f) * (1.0F / 32.0F);
+            tri[0]->v = float(p_f3->UV[0][1]) * (1.0F / 32.0F);
+            tri[1]->u = float(p_f3->UV[1][0]) * (1.0F / 32.0F);
+            tri[1]->v = float(p_f3->UV[1][1]) * (1.0F / 32.0F);
+            tri[2]->u = float(p_f3->UV[2][0]) * (1.0F / 32.0F);
+            tri[2]->v = float(p_f3->UV[2][1]) * (1.0F / 32.0F);
+
+            page = p_f3->UV[0][0] & 0xc0;
+            page <<= 2;
+            page |= p_f3->TexturePage;
+
+            POLY_add_triangle(tri, page, !(p_f3->DrawFlags & POLY_FLAG_DOUBLESIDED));
+        }
+    }
+}
+
+// Draws a single textured quad on the map with per-corner fade-out and an optional shadow strip.
+// shadow 0 = no shadow, 1-7 = different shadow patterns (which corners/triangles are lit vs dark).
+// uc_orig: MAP_pulse_init (fallen/DDEngine/Source/engineMap.cpp)
+void MAP_pulse_init()
+{
+    memset(MAP_pulse, 0, sizeof(MAP_pulse));
+}
+
+// Creates a new expanding pulse ring at the given world position.
+// Replaces the shortest-lived existing pulse if all slots are used.
+// uc_orig: MAP_pulse_create (fallen/DDEngine/Source/engineMap.cpp)
+static void MAP_pulse_create(float wx, float wz, ULONG colour)
+{
+    SLONG i;
+    SLONG best_life = UC_INFINITY;
+    SLONG best_pulse = UC_INFINITY;
+
+    for (i = 0; i < MAP_MAX_PULSES; i++) {
+        if (best_life > MAP_pulse[i].life) {
+            best_life = MAP_pulse[i].life;
+            best_pulse = i;
+        }
+    }
+
+    MAP_Pulse* mp;
+
+    ASSERT(WITHIN(best_pulse, 0, MAP_MAX_PULSES - 1));
+
+    mp = &MAP_pulse[best_pulse];
+
+    mp->life = 256;
+    mp->colour = colour;
+    mp->wx = wx;
+    mp->wz = wz;
+    mp->radius = 0.05F;
+}
+
+// Draws a single pulse ring as a quad with alpha from life counter.
+// uc_orig: MAP_pulse_draw (fallen/DDEngine/Source/engineMap.cpp)
+static void MAP_pulse_draw(float wx, float wz, float radius, ULONG colour, UBYTE fade)
+{
+    float x;
+    float y;
+
+    float x1;
+    float y1;
+    float x2;
+    float y2;
+
+    POLY_Point pp[4];
+    POLY_Point* quad[4];
+
+    float dx = MAP_scale_x * radius;
+    float dy = MAP_scale_y * radius;
+
+    x = MAP_SCREEN_X(wx);
+    y = MAP_SCREEN_Y(wz);
+
+    x1 = x - dx;
+    y1 = y - dy;
+    x2 = x + dx;
+    y2 = y + dy;
+
+    colour &= MAP_fadeout_colour(x, y);
+
+    if (colour == 0) {
+        return;
+    }
+
+    colour &= 0xffffff;
+    colour |= fade << 24;
+
+    x1 *= MAP_screen_size_x;
+    y1 *= MAP_screen_size_y;
+    x2 *= MAP_screen_size_x;
+    y2 *= MAP_screen_size_y;
+
+    pp[0].X = x1;
+    pp[0].Y = y1;
+    pp[0].z = 0.9F;
+    pp[0].Z = 0.1F;
+    pp[0].u = 160.0F / 256.0F;
+    pp[0].v = 169.0F / 256.0F;
+    pp[0].colour = colour;
+    pp[0].specular = 0xff000000;
+
+    pp[1].X = x2;
+    pp[1].Y = y1;
+    pp[1].z = 0.9F;
+    pp[1].Z = 0.1F;
+    pp[1].u = 207.0F / 256.0F;
+    pp[1].v = 169.0F / 256.0F;
+    pp[1].colour = colour;
+    pp[1].specular = 0xff000000;
+
+    pp[2].X = x1;
+    pp[2].Y = y2;
+    pp[2].z = 0.9F;
+    pp[2].Z = 0.1F;
+    pp[2].u = 160.0F / 256.0F;
+    pp[2].v = 216.0F / 256.0F;
+    pp[2].colour = colour;
+    pp[2].specular = 0xff000000;
+
+    pp[3].X = x2;
+    pp[3].Y = y2;
+    pp[3].z = 0.9F;
+    pp[3].Z = 0.1F;
+    pp[3].u = 207.0F / 256.0F;
+    pp[3].v = 216.0F / 256.0F;
+    pp[3].colour = colour;
+    pp[3].specular = 0xff000000;
+
+    quad[0] = &pp[0];
+    quad[1] = &pp[1];
+    quad[2] = &pp[2];
+    quad[3] = &pp[3];
+
+    POLY_add_quad(quad, POLY_PAGE_IC2_ALPHA_END, UC_FALSE, UC_TRUE);
+}
+
+// Draws all active pulses.
+// uc_orig: MAP_process_pulses (fallen/DDEngine/Source/engineMap.cpp)
+static void MAP_process_pulses()
+{
+    SLONG i;
+    MAP_Pulse* mp;
+
+    // BUGFIX-OC-TICK-OVERFLOW: SLONG → DWORD → uint64_t
+    static uint64_t now = 0;
+    static uint64_t last = 0;
+
+    now = sdl3_get_ticks();
+
+    if (last < now - (1000 / 10)) {
+        last = now - (1000 / 10);
+    }
+
+    while (last < now) {
+        last += (1000 / 20);
+
+        for (i = 0; i < MAP_MAX_PULSES; i++) {
+            mp = &MAP_pulse[i];
+
+            if (!mp->life) {
+                continue;
+            }
+
+            mp->life -= 4;
+            mp->radius += 0.04F;
+
+            if (mp->life < 0) {
+                mp->life = 0;
+            }
+        }
+    }
+}
+
+// --- map arrows ---
+
+// Draws a small animated arrow sprite pointing in the given direction.
+// Used when a beacon is off-screen to indicate its direction.
+// uc_orig: MAP_draw_arrow (fallen/DDEngine/Source/engineMap.cpp)
+static void MAP_draw_arrow(float angle, ULONG colour)
+{
+    float x;
+    float y;
+
+    float dx = sin(angle);
+    float dy = cos(angle);
+
+    float dist = 0.33F + (float)sin(float(sdl3_get_ticks()) * 0.005F) * 0.02F;
+
+    x = MAP_screen_x + dx * dist;
+    y = MAP_screen_y + dy * dist * 1.33F;
+
+    x *= MAP_screen_size_x;
+    y *= MAP_screen_size_y;
+    dx *= MAP_screen_size_x * 0.03F;
+    dy *= MAP_screen_size_y * 0.03F;
+
+    POLY_Point pp[4];
+    POLY_Point* quad[4];
+
+    pp[0].X = x + dx - dy;
+    pp[0].Y = y + dy + dx;
+    pp[0].z = 0.9F;
+    pp[0].Z = 0.1F;
+    pp[0].u = 151.0F / 256.0F;
+    pp[0].v = 184.0F / 256.0F;
+    pp[0].colour = colour;
+    pp[0].specular = 0xff000000;
+
+    pp[1].X = x + dx + dy;
+    pp[1].Y = y + dy - dx;
+    pp[1].z = 0.9F;
+    pp[1].Z = 0.1F;
+    pp[1].u = 151.0F / 256.0F;
+    pp[1].v = 197.0F / 256.0F;
+    pp[1].colour = colour;
+    pp[1].specular = 0xff000000;
+
+    pp[2].X = x - dx - dy;
+    pp[2].Y = y - dy + dx;
+    pp[2].z = 0.9F;
+    pp[2].Z = 0.1F;
+    pp[2].u = 141.0F / 256.0F;
+    pp[2].v = 184.0F / 256.0F;
+    pp[2].colour = colour;
+    pp[2].specular = 0xff000000;
+
+    pp[3].X = x - dx + dy;
+    pp[3].Y = y - dy - dx;
+    pp[3].z = 0.9F;
+    pp[3].Z = 0.1F;
+    pp[3].u = 141.0F / 256.0F;
+    pp[3].v = 197.0F / 256.0F;
+    pp[3].colour = colour;
+    pp[3].specular = 0xff000000;
+
+    quad[0] = &pp[0];
+    quad[1] = &pp[1];
+    quad[2] = &pp[2];
+    quad[3] = &pp[3];
+
+    POLY_add_quad(quad, POLY_PAGE_IC2_ALPHA_END, UC_FALSE, UC_TRUE);
+}
+
+// Draws a perspective-projected 3D arrow for a beacon that is off-screen.
+// --- beacon system ---
+
+// Resets all beacon slots. Called from elev.cpp (ELEVATOR_reset).
+// uc_orig: MAP_beacon_init (fallen/DDEngine/Source/engineMap.cpp)
+void MAP_beacon_init()
+{
+    memset(MAP_beacon, 0, sizeof(MAP_Beacon) * MAP_MAX_BEACONS);
+}
+
+// uc_orig: MAP_beacon_create (fallen/DDEngine/Source/engineMap.cpp)
+UBYTE MAP_beacon_create(SLONG x, SLONG z, SLONG index, UWORD track_thing)
+{
+    SLONG i;
+    MAP_Beacon* mb;
+
+    ASSERT(index >= 0 && index < EWAY_mess_upto);
+
+    for (i = 1; i < MAP_MAX_BEACONS; i++) {
+        mb = &MAP_beacon[i];
+
+        if (!mb->used) {
+            mb->used = UC_TRUE;
+            mb->counter = 0;
+            mb->track_thing = track_thing;
+            mb->index = index;
+            mb->wx = x >> 0;
+            mb->wz = z >> 0;
+            mb->ticks = sdl3_get_ticks();
+
+            return i;
+        }
+    }
+
+    return 0;
+}
+
+// Advances beacon animations at ~20 fps; tracks moving things if track_thing is set.
+// uc_orig: MAP_process_beacons (fallen/DDEngine/Source/engineMap.cpp)
+static void MAP_process_beacons()
+{
+    SLONG i;
+    MAP_Beacon* mb;
+
+    // BUGFIX-OC-TICK-OVERFLOW: SLONG → DWORD → uint64_t
+    static uint64_t now = 0;
+    static uint64_t last = 0;
+
+    now = sdl3_get_ticks();
+
+    if (last < now - (1000 / 10)) {
+        last = now - (1000 / 10);
+    }
+
+    while (last < now) {
+        last += (1000 / 20);
+
+        for (i = 1; i < MAP_MAX_BEACONS; i++) {
+            mb = &MAP_beacon[i];
+
+            if (!mb->used) {
+                continue;
+            }
+
+            if (mb->track_thing) {
+                Thing* p_track = TO_THING(mb->track_thing);
+
+                mb->wx = p_track->WorldPos.X >> 8;
+                mb->wz = p_track->WorldPos.Z >> 8;
+            }
+
+            mb->counter += 1;
+
+            if (mb->counter >= 20) {
+                MAP_pulse_create(
+                    ((float)mb->wx) * (1.0f / 256.0f),
+                    ((float)mb->wz) * (1.0f / 256.0f),
+                    MAP_beacon_colour[i % MAP_MAX_BEACON_COLOURS]);
+
+                mb->counter = 0;
+            }
+        }
+    }
+}
+
+// Draws all active beacons: a coloured square icon, a text label from EWAY message table,
+// and an off-screen direction arrow if the beacon is out of map view.
+// uc_orig: MAP_beacon_remove (fallen/DDEngine/Source/engineMap.cpp)
+void MAP_beacon_remove(UBYTE beacon)
+{
+    ASSERT(WITHIN(beacon, 0, MAP_MAX_BEACONS - 1));
+    MAP_beacon[beacon].used = UC_FALSE;
+}
+
+// Draws items and specials carried by a person as rotating prim models on the side of the map.
+// uc_orig: MAP_process (fallen/DDEngine/Source/engineMap.cpp)
+void MAP_process()
+{
+    MAP_process_beacons();
+    MAP_process_pulses();
+}

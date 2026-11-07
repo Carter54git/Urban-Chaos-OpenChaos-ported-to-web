@@ -1,0 +1,52 @@
+#ifndef GAME_INPUT_ACTIONS_GLOBALS_H
+#define GAME_INPUT_ACTIONS_GLOBALS_H
+
+// Global variables for the player input system (interfac.cpp).
+
+#include <stdint.h>
+#include "engine/core/types.h"
+
+// uc_orig: player_relative (fallen/Source/interfac.cpp)
+extern UBYTE player_relative;
+// uc_orig: cheat (fallen/Source/interfac.cpp)
+extern UBYTE cheat;
+// uc_orig: g_bPunishMePleaseICheatedOnThisLevel (fallen/Source/interfac.cpp)
+extern bool g_bPunishMePleaseICheatedOnThisLevel;
+// uc_orig: input_mode (fallen/Source/interfac.cpp)
+extern SLONG input_mode;
+// uc_orig: analogue (fallen/Source/interfac.cpp)
+extern SLONG analogue;
+// uc_orig: g_bEngineVibrations (fallen/Source/interfac.cpp)
+extern bool g_bEngineVibrations;
+// uc_orig: m_bForceWalk (fallen/Source/interfac.cpp)
+extern bool m_bForceWalk;
+// Current pitch angle for first-person look mode (0..2047).
+// uc_orig: look_pitch (fallen/Source/interfac.cpp)
+extern SLONG look_pitch;
+
+// Last polled input state and edge-detect buffers (used by get_last_input).
+// uc_orig: m_CurrentInput (fallen/Source/interfac.cpp)
+extern ULONG m_CurrentInput;
+// uc_orig: m_PreviousInput (fallen/Source/interfac.cpp)
+extern ULONG m_PreviousInput;
+// uc_orig: m_CurrentGoneDownInput (fallen/Source/interfac.cpp)
+extern ULONG m_CurrentGoneDownInput;
+
+// Timestamp (sdl3_get_ticks ms) of the last input state change; used to detect idle/controller removal.
+// uc_orig: g_dwLastInputChangeTime (fallen/Source/interfac.cpp)
+// BUGFIX-OC-TICK-OVERFLOW: SLONG → DWORD → uint64_t
+extern uint64_t g_dwLastInputChangeTime;
+
+// Non-zero while the player is in first-person aim mode; read by the renderer (aeng.cpp).
+// uc_orig: FirstPersonMode (fallen/Source/interfac.cpp)
+extern SLONG FirstPersonMode;
+
+// Last camera type selected by the player (persisted across network desync recovery).
+// uc_orig: g_iPlayerCameraMode (fallen/Source/interfac.cpp)
+extern int g_iPlayerCameraMode;
+
+// Lookup table: 4-bit direction bitmask (r/l/b/f) -> 2048-unit angle for fight-step direction.
+// uc_orig: input_to_angle (fallen/Source/interfac.cpp)
+extern UBYTE input_to_angle[];
+
+#endif // GAME_INPUT_ACTIONS_GLOBALS_H

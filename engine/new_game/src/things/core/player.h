@@ -1,0 +1,77 @@
+#ifndef THINGS_CORE_PLAYER_H
+#define THINGS_CORE_PLAYER_H
+
+#include "engine/core/types.h"
+#include <stdint.h>
+#include "engine/core/vector.h"
+#include "things/core/state.h"
+
+#include "things/core/common.h"
+
+struct Thing;
+
+// Player type identifiers.
+// uc_orig: MAX_PLAYERS (fallen/Headers/Player.h)
+#define MAX_PLAYERS 2
+// uc_orig: PLAYER_NONE (fallen/Headers/Player.h)
+#define PLAYER_NONE 0
+// uc_orig: PLAYER_DARCI (fallen/Headers/Player.h)
+#define PLAYER_DARCI 1
+// uc_orig: PLAYER_ROPER (fallen/Headers/Player.h)
+#define PLAYER_ROPER 2
+// uc_orig: PLAYER_COP (fallen/Headers/Player.h)
+#define PLAYER_COP 3
+// uc_orig: PLAYER_THUG (fallen/Headers/Player.h)
+#define PLAYER_THUG 4
+
+// uc_orig: Player (fallen/Headers/Player.h)
+// Per-player state: input, stats, references to the player's Thing and Person.
+typedef struct
+{
+    COMMON(PlayerType)
+
+    ULONG Input;
+    ULONG InputDone;
+    UWORD PlayerID;
+    UBYTE Stamina;
+    UBYTE Constitution;
+
+    ULONG LastInput;
+    ULONG ThisInput;
+    ULONG Pressed;
+    ULONG Released;
+    ULONG DoneSomething;
+    // BUGFIX-OC-TICK-OVERFLOW: SLONG → DWORD → uint64_t (stores sdl3_get_ticks())
+    uint64_t LastReleased[16];
+    UBYTE DoubleClick[16];
+
+    UBYTE Strength;
+    UBYTE RedMarks;
+    UBYTE TrafficViolations;
+    UBYTE Danger;
+    UBYTE PopupFade;
+    SBYTE ItemFocus;
+    UBYTE ItemCount;
+    UBYTE Skill;
+
+    struct Thing *CameraThing,
+        *PlayerPerson;
+
+} Player;
+
+typedef Player* PlayerPtr;
+
+// uc_orig: player_functions (fallen/Headers/Player.h)
+// Maps PLAYER_* type to its state function table.
+extern GenusFunctions player_functions[];
+
+// uc_orig: alloc_player (fallen/Headers/Player.h)
+Thing* alloc_player(UBYTE type);
+
+// uc_orig: free_player (fallen/Headers/Player.h)
+void free_player(Thing* player_thing);
+
+// uc_orig: create_player (fallen/Headers/Player.h)
+Thing* create_player(UBYTE type, SLONG x, SLONG y, SLONG z, SLONG id);
+
+#endif // THINGS_CORE_PLAYER_H

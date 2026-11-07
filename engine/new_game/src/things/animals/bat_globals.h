@@ -1,0 +1,13 @@
+#ifndef THINGS_ANIMALS_BAT_GLOBALS_H
+#define THINGS_ANIMALS_BAT_GLOBALS_H
+
+#include "things/animals/bat.h"
+
+// uc_orig: BAT_SUMMON_NUM_BODIES (fallen/Source/bat.cpp)
+#define BAT_SUMMON_NUM_BODIES 4
+
+// uc_orig: BAT_summon (fallen/Source/bat.cpp)
+// THING_INDEX array of bodies being levitated by the Bane boss.
+extern UWORD BAT_summon[BAT_SUMMON_NUM_BODIES];
+
+#endif // THINGS_ANIMALS_BAT_GLOBALS_H
